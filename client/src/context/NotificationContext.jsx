@@ -1,10 +1,18 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { io } from 'socket.io-client';
-import { toast } from 'sonner';
-import api from '@/lib/api';
-import { useAuth } from '@/context/AuthContext';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+} from "react";
+import { io } from "socket.io-client";
+import { toast } from "sonner";
+import api from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+const SOCKET_URL =
+  import.meta.env.VITE_SOCKET_URL ??
+  (import.meta.env.DEV ? "http://localhost:5000" : window.location.origin);
 
 const NotificationContext = createContext({
   notifications: [],
@@ -30,7 +38,7 @@ export const NotificationProvider = ({ children }) => {
   const [connected, setConnected] = useState(false);
   const [lastSeen, setLastSeen] = useState(0);
 
-  const isOwner = user?.role === 'OWNER';
+  const isOwner = user?.role === "OWNER";
   const userId = user?.id || user?.email;
 
   useEffect(() => {
@@ -47,38 +55,39 @@ export const NotificationProvider = ({ children }) => {
     // Everything the owner missed while offline comes from the REST endpoint.
     const loadMine = async () => {
       try {
-        const res = await api.get('/notifications/mine');
-        if (!cancelled) setNotifications((prev) => merge(prev, res.data.data || []));
+        const res = await api.get("/notifications/mine");
+        if (!cancelled)
+          setNotifications((prev) => merge(prev, res.data.data || []));
       } catch {
         /* ignore: the live socket still works */
       }
     };
 
     const socket = io(SOCKET_URL, {
-      transports: ['websocket'],
+      transports: ["websocket"],
       // Called on every (re)connection attempt, so it always sends the newest token.
-      auth: (cb) => cb({ token: localStorage.getItem('token') }),
+      auth: (cb) => cb({ token: localStorage.getItem("token") }),
     });
 
-    socket.on('connect', () => {
+    socket.on("connect", () => {
       setConnected(true);
       loadMine(); // first connect AND every reconnect: catch up on anything missed
     });
 
-    socket.on('disconnect', () => setConnected(false));
+    socket.on("disconnect", () => setConnected(false));
 
-    socket.on('notification:new', (n) => {
+    socket.on("notification:new", (n) => {
       setNotifications((prev) => merge(prev, [n]));
-      toast.success('New booking', { description: n.message });
+      toast.success("New booking", { description: n.message });
     });
 
     // The server refuses sockets with an expired token: refresh once, then retry.
-    socket.on('connect_error', async (err) => {
+    socket.on("connect_error", async (err) => {
       if (refreshing || !/token|authentication/i.test(err.message)) return;
       refreshing = true;
       try {
-        const { data } = await api.post('/auth/refresh');
-        localStorage.setItem('token', data.data.accessToken);
+        const { data } = await api.post("/auth/refresh");
+        localStorage.setItem("token", data.data.accessToken);
         if (!cancelled) socket.connect();
       } catch {
         /* the api interceptor sends the user to /login */
@@ -99,7 +108,9 @@ export const NotificationProvider = ({ children }) => {
 
   const markAllRead = useCallback(() => {
     if (!userId) return;
-    const newest = notifications.length ? Math.max(...notifications.map(time)) : Date.now();
+    const newest = notifications.length
+      ? Math.max(...notifications.map(time))
+      : Date.now();
     localStorage.setItem(seenKey(userId), String(newest));
     setLastSeen(newest);
   }, [notifications, userId]);

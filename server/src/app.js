@@ -1,4 +1,6 @@
 const express = require("express");
+const path = require("path");
+const fs = require("fs");
 const helmet = require("helmet");
 const cors = require("cors");
 const rateLimit = require("express-rate-limit");
@@ -21,21 +23,44 @@ const {
 
 const app = express();
 
-app.set("trust proxy", 1); // one hop: nginx
+app.set("trust proxy", 1); // one hop: nginx locally, the platform proxy on Render
 
 // --- Request logging: runs FIRST so even rejected requests get logged ------
 app.use(
   pinoHttp({
     logger,
-    // Never log passwords or tokens, even by accident.
-    redact: ["req.body.password", "req.headers.authorization"],
+    // Never log passwords, tokens or cookies, even by accident.
+    redact: [
+      "req.body.password",
+      "req.headers.authorization",
+      "req.headers.cookie",
+      'res.headers["set-cookie"]',
+    ],
   }),
 );
 app.get("/api/docs.json", (req, res) => res.json(openapiSpec));
 app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openapiSpec));
 
 // --- Security hardening ------------------------------------------------------
-app.use(helmet());
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        "img-src": ["'self'", "data:", "https:"],
+        "script-src": ["'self'", "https://checkout.razorpay.com"],
+        "frame-src": [
+          "'self'",
+          "https://api.razorpay.com",
+          "https://checkout.razorpay.com",
+        ],
+        "connect-src": ["'self'", "https://lumberjack.razorpay.com"],
+        // Only force https on Render. Locally (http://localhost) it would break asset loading.
+        "upgrade-insecure-requests": process.env.RENDER ? [] : null,
+      },
+    },
+  }),
+);
 app.use(cors({ origin: config.frontendUrl, credentials: true }));
 app.use(cookieParser());
 
@@ -60,10 +85,13 @@ app.use((req, res, next) => {
 });
 
 // --- Infrastructure endpoints (unversioned on purpose) -----------------------
-app.get("/metrics", async (req, res) => {
-  res.set("Content-Type", client.register.contentType);
-  res.end(await client.register.metrics());
-});
+// /metrics is opt-in: set ENABLE_METRICS=true locally, leave it unset on Render.
+if (process.env.ENABLE_METRICS === "true") {
+  app.get("/metrics", async (req, res) => {
+    res.set("Content-Type", client.register.contentType);
+    res.end(await client.register.metrics());
+  });
+}
 
 app.get("/health", (req, res) => {
   res.status(200).json({ status: "ok" });
@@ -90,13 +118,25 @@ app.use(express.json());
 // --- Versioned API ------------------------------------------------------------
 app.use("/api/v1", v1Routes);
 
-app.get("/", (req, res) => {
-  res.json({
-    message: "BookMyVenue API working",
-    currentVersion: "v1",
-    base: "/api/v1",
+// --- React app: in production one origin serves the API and the UI ---------
+const clientDist = path.join(__dirname, "../../client/dist");
+if (fs.existsSync(path.join(clientDist, "index.html"))) {
+  app.use(express.static(clientDist, { index: false, maxAge: "1h" }));
+  // Any other GET that is not an API, socket, health or metrics path gets the SPA,
+  // so refreshing on a deep link like /venues/123 works.
+  app.get(/^\/(?!api(\/|$)|socket\.io(\/|$)|health$|metrics$).*/, (req, res) =>
+    res.sendFile(path.join(clientDist, "index.html")),
+  );
+} else {
+  // Dev (no client build): keep the old JSON root
+  app.get("/", (req, res) => {
+    res.json({
+      message: "BookMyVenue API working",
+      currentVersion: "v1",
+      base: "/api/v1",
+    });
   });
-});
+}
 
 // Must be LAST: notFound first, then the error handler
 app.use(notFound);
