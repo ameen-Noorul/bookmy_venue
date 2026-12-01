@@ -36,6 +36,9 @@ app.use(
       "req.headers.cookie",
       'res.headers["set-cookie"]',
     ],
+    autoLogging: {
+      ignore: (req) => req.url === "/health",
+    },
   }),
 );
 app.get("/api/docs.json", (req, res) => res.json(openapiSpec));
