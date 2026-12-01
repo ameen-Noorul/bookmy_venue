@@ -37,7 +37,7 @@ app.use(
       'res.headers["set-cookie"]',
     ],
     autoLogging: {
-      ignore: (req) => req.url === "/health",
+      ignore: (req) => req.url.split("?")[0] === "/health",
     },
   }),
 );
