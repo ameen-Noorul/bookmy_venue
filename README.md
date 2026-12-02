@@ -1,94 +1,212 @@
-# Book My Venue
+# BookMyVenue
 
-A full-stack venue booking platform with three roles (User, Owner, Admin), built to practice
-real backend engineering problems — concurrency, scaling, and infrastructure — not just CRUD.
+A full-stack venue booking platform for halls, lawns and banquets across Kerala. Built to explore real backend engineering problems — concurrency, distributed state, background processing, real-time communication and production deployment — beyond basic CRUD.
 
-**Live repo:** https://github.com/ameen-Noorul/bookmy_venue
+**Live Demo:** https://bookmy-venue.onrender.com  
+**GitHub:** https://github.com/ameen-Noorul/bookmy_venue
+
+> Hosted on Render's free tier. The first request after inactivity may take around a minute while the service wakes up.
+
+## Demo Accounts
+
+| Role        | Email                | Password    |
+| ----------- | -------------------- | ----------- |
+| Customer    | customer@example.com | password123 |
+| Venue Owner | owner@example.com    | password123 |
+
+These are shared demonstration accounts. Please don't store personal information or use real payment details.
+
+**Payment status:** Payments are not integrated yet. Available dates can currently be booked instantly without payment.
+
+## Screenshots
+
+### Home page
+
+![BookMyVenue home page](docs/screenshots/home.png)
+
+### Venue details
+
+![Venue details](docs/screenshots/venue.png)
+
+### Customer bookings
+
+![My bookings](docs/screenshots/bookings.png)
+
+### Booking conflict protection
+
+![Booking conflict](docs/screenshots/conflict.png)
+
+### Venue owner dashboard
+
+![Owner dashboard](docs/screenshots/owner.png)
 
 ## Tech Stack
 
-- **Backend:** Node.js, Express, Prisma ORM
-- **Database:** PostgreSQL (with PgBouncer connection pooling)
-- **Cache / shared state:** Redis
-- **Frontend:** React (Vite)
-- **Infra:** Docker, Docker Compose, GitHub Actions CI
-- **Payments:** Razorpay (integration in progress)
+- **Frontend:** React, Vite
+- **Backend:** Node.js, Express
+- **Database:** PostgreSQL (Neon), Prisma ORM
+- **Shared state and caching:** Redis
+- **Background processing:** BullMQ
+- **Real-time communication:** Socket.IO
+- **Deployment:** Render
+- **Additional infrastructure:** Docker, Docker Compose, GitHub Actions and PgBouncer in the local development setup
 
-## Engineering decisions worth reading
+## Key Engineering Decisions
 
-Most of the effort on this project went into finding and fixing real backend problems, not
-just adding features. A few worth calling out:
+Most of the effort on this project went into solving backend engineering problems rather than simply adding features.
 
-**1. Fixed a booking race condition with a database-level constraint, not application code.**
-Two users could previously book overlapping dates for the same venue if their requests landed
-close enough together. Instead of application-level locking, this was fixed with a Postgres
-`EXCLUDE` constraint on a `daterange` — pushing the guarantee down to the database itself,
-where it can't be bypassed by a bug in the app layer.
+### 1. Database-level booking concurrency protection
 
-**2. Made idempotency actually safe under concurrency.**
-The original idempotency-key check lived in a plain in-memory object — which works for one
-server process, but silently breaks the moment you run more than one. Moved it to Redis using
-an atomic `SET NX`, so duplicate booking requests are correctly rejected regardless of timing
-or how many app instances are running.
+Two users could previously book overlapping dates for the same venue if their requests arrived close together.
 
-**3. Profiled and fixed a real query bottleneck — with numbers, not guesses.**
-Seeded the database with ~130,000 realistic booking rows and used `EXPLAIN ANALYZE` to find
-that user-booking lookups were doing a full sequential scan (~95ms, checking every row). Added
-a targeted index and confirmed the fix directly: **95ms → 17ms**, verified via a before/after
-`EXPLAIN ANALYZE` comparison, not assumption.
+Instead of relying only on application-level checks or locks, this was addressed with a PostgreSQL `EXCLUDE` constraint on a `daterange`.
 
-**4. Added connection pooling before it was needed — deliberately.**
-Set up PgBouncer in transaction-pooling mode so the app doesn't exhaust Postgres's connection
-limit once traffic grows, rather than waiting to hit that wall in production first.
+The database enforces the booking conflict rule, preventing overlapping bookings even when concurrent requests reach the server.
 
-**5. Shipped with CI and containerization from early on.**
-Docker Compose runs the full stack (API, Postgres, Redis) reproducibly. GitHub Actions runs
-the test suite on every push, so regressions get caught before merge, not after deploy.
+The live deployment has been tested with two different customer accounts. The second booking attempt returns HTTP `409 Conflict`.
 
-## What I evaluated but deliberately did NOT build (yet)
+### 2. Distributed idempotency with Redis
 
-Read replicas and sharding were researched and understood, but intentionally not implemented —
-the current data volume and read/write ratio don't justify the added operational complexity.
-The trigger points I'd watch for:
-- **Read replicas** once a single Postgres instance's CPU is consistently saturated by read
-  traffic despite indexing and pooling.
-- **Sharding** only if data volume or write throughput outgrows what a single well-indexed
-  primary (plus replicas) can handle — a rare threshold most apps never actually reach.
+The original idempotency-key check used an in-memory object. This is unreliable across multiple server processes.
 
-Over-building either of these now would add real complexity for a problem the project doesn't
-have — so they're documented as understood, not implemented prematurely.
+Moved the idempotency mechanism to Redis using atomic `SET NX`, allowing duplicate requests to be handled safely across application instances.
+
+### 3. Query optimization using EXPLAIN ANALYZE
+
+Seeded the database with approximately 130,000 realistic booking rows and used `EXPLAIN ANALYZE` to investigate user-booking lookups.
+
+The original query performed a sequential scan of the table.
+
+Added a targeted index and measured the improvement:
+
+**95 ms → 17 ms**
+
+The improvement was verified through before-and-after query execution plans.
+
+### 4. Connection pooling
+
+Configured PgBouncer in transaction-pooling mode in the local infrastructure setup to investigate and manage PostgreSQL connection limits as application traffic grows.
+
+### 5. Background jobs with BullMQ
+
+Integrated Redis-backed BullMQ for asynchronous processing.
+
+The deployed worker processes owner-booking notification jobs. Successful job completion has been verified in Render application logs.
+
+### 6. Real-time owner notifications
+
+Integrated Socket.IO to deliver booking notifications to venue owners.
+
+Verified on the deployed application: when a customer makes a booking, the owner's notification bell updates without manually refreshing the page.
+
+### 7. Authentication and role-based access
+
+Implemented JWT-based authentication with an HttpOnly refresh cookie and role-based access for customers, venue owners and administrators.
+
+The refresh flow has been tested on the live deployment, including automatic access-token renewal after deleting the stored access token.
+
+### 8. Deployment and operational checks
+
+Deployed the application using Render, with PostgreSQL hosted on Neon and Redis-backed background processing.
+
+Added a health endpoint, structured request logging, production environment configuration and UptimeRobot availability monitoring.
+
+## CI/CD
+
+GitHub Actions runs the following checks on pushes and pull requests targeting `main`:
+
+- Backend dependency installation and Prisma client generation.
+- Database migrations against a PostgreSQL service.
+- Backend pricing unit tests.
+- API and worker startup checks.
+- Backend integration tests.
+- Frontend production build.
+
+The workflow uses PostgreSQL and Redis service containers for its backend checks.
+
+## Infrastructure and Scalability Decisions
+
+Read replicas and sharding were evaluated but deliberately not implemented because the current workload does not justify their operational complexity.
+
+Potential future considerations:
+
+- **Read replicas:** If read traffic consistently saturates the primary database despite indexing and connection pooling.
+- **Sharding:** Only if data volume or write throughput exceeds what a single well-indexed PostgreSQL primary can handle.
+
+The goal is to introduce infrastructure complexity only when there is a measurable need.
 
 ## Roadmap
 
-- [x] Phase 1 — Fix known concurrency/reliability debts (booking overlap, Redis idempotency)
-- [x] Phase 2 — Infra & deployment (Docker, CI/CD, secrets hygiene)
-- [x] Phase 3 — Database at scale (indexing, connection pooling, replica/sharding evaluation)
-- [ ] Phase 4 — Distributed systems (shared state at scale, background job queues, horizontal scaling)
-- [ ] Phase 5 — Observability (metrics, distributed tracing)
-- [ ] Phase 6 — Deeper security (refresh token rotation, fine-grained RBAC, secrets rotation)
-- [ ] Phase 7 — API maturity (versioning, OpenAPI/Swagger docs)
-- [ ] Phase 8 — Real-time features (WebSockets for live owner notifications)
+- [x] Booking management and role-based access
+- [x] PostgreSQL booking conflict protection
+- [x] Redis-backed idempotency
+- [x] Database query optimization
+- [x] Docker and local infrastructure setup
+- [x] GitHub Actions CI
+- [x] Live deployment
+- [x] BullMQ background worker
+- [x] Socket.IO real-time owner notifications
+- [x] Health endpoint and uptime monitoring
+- [ ] Razorpay payment integration and signed webhooks
+- [ ] Temporary booking holds and payment expiry handling
+- [ ] Prometheus metrics and distributed tracing
+- [ ] Load testing and horizontal scaling validation
+- [ ] API documentation with OpenAPI/Swagger
+- [ ] Further authentication and security hardening
 
 ## Getting Started
 
+### Prerequisites
+
+- Node.js 22
+- PostgreSQL
+- Redis
+- npm
+- Docker and Docker Compose (optional)
+
+### Clone the repository
+
 ```bash
-# Clone and install
 git clone https://github.com/ameen-Noorul/bookmy_venue.git
-cd bookmy_venue/server
+cd bookmy_venue
+```
+
+### Configure environment variables
+
+Configure the backend environment using `server/.env.example` as a reference.
+
+Copy it to `server/.env` and provide the required local database URL, Redis URL, JWT secrets and other application settings.
+
+Never commit real credentials or environment secrets.
+
+### Run the backend
+
+From the repository root:
+
+```bash
+cd server
 npm install
-
-# Set up environment
-cp .env.example .env
-# fill in DATABASE_URL, REDIS_URL, JWT secrets, etc.
-
-# Run with Docker Compose (recommended)
-docker compose up -d
-
-# Or run natively
-npx prisma migrate dev
+npx prisma migrate deploy
+node prisma/seed.js
 npm run dev
 ```
 
+The seed creates the demo accounts listed above and 10 sample venues.
+
+### Run the frontend
+
+Open another terminal from the repository root:
+
+```bash
+cd client
+npm install
+npm run dev
+```
+
+Vite runs the frontend using the development server configuration in the client project. Check the terminal output for the local URL.
+
+Refer to the environment examples and project configuration for any additional local setup requirements.
+
 ## License
 
-MIT
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
