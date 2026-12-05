@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const prisma = require('../db/prismaClient');
+const { calculateBookingAmounts } = require('../utils/pricing');
 
 // ADJUST from your enums (see the Select-String command)
 const ACTIVE = 'ACTIVE';                 // VenueStatus that means listed and bookable
@@ -24,6 +25,11 @@ const filtersSchema = z.object({
 });
 const getVenueSchema = z.object({ venue_id: z.string().min(1).max(100) });
 const availabilitySchema = z.object({ venue_id: z.string().min(1).max(100), date: dateStr });
+const proposeBookingSchema = z.object({
+  venueId: z.string().min(1).max(100),
+  date: dateStr,
+  guests: z.number().int().positive().max(100000),
+});
 
 const FILTER_PROPS = {
   city: { type: 'string', description: 'City or area name, as the user said it' },
@@ -51,6 +57,19 @@ const TOOLS = [
       type: 'object',
       properties: { venue_id: { type: 'string' }, date: FILTER_PROPS.date },
       required: ['venue_id', 'date'],
+    },
+  },
+  {
+    name: 'propose_booking',
+    description: 'Propose a booking for a venue on a date for a given number of guests. Returns price and availability without creating a database booking.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        venueId: { type: 'string', description: 'Venue ID' },
+        date: FILTER_PROPS.date,
+        guests: { type: 'integer', description: 'Number of guests' },
+      },
+      required: ['venueId', 'date', 'guests'],
     },
   },
 ];
@@ -88,7 +107,62 @@ async function checkAvailability(raw) {
   return { venue_id, date, available: n === 1 };
 }
 
-const EXECUTORS = { search_venues: searchVenues, get_venue: getVenue, check_availability: checkAvailability };
+async function proposeBooking(raw) {
+  try {
+    const { venueId, date, guests } = proposeBookingSchema.parse(raw);
+    
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (date < todayStr) {
+      return { error: 'Cannot propose booking for a past date' };
+    }
+
+    const venue = await prisma.venue.findFirst({
+      where: { id: venueId, status: ACTIVE },
+      select: { id: true, name: true, capacity: true, pricePerDay: true },
+    });
+    if (!venue) {
+      return { error: 'Venue not found' };
+    }
+
+    if (guests > venue.capacity) {
+      return { error: `Guest count ${guests} exceeds venue capacity ${venue.capacity}` };
+    }
+
+    const n = await prisma.venue.count({
+      where: { id: venueId, status: ACTIVE, ...freeOn(date) },
+    });
+    if (n !== 1) {
+      return { error: 'Venue is not available on this date' };
+    }
+
+    const pricePerDay = Number(venue.pricePerDay);
+    const eventDate = new Date(date);
+    const eventEndDate = new Date(date);
+    const { totalAmount } = calculateBookingAmounts(pricePerDay, eventDate, eventEndDate);
+
+    return {
+      venueId: venue.id,
+      venueName: venue.name,
+      date,
+      eventDate: date,
+      eventEndDate: date,
+      guests,
+      guestCount: guests,
+      eventType: 'Event',
+      totalPrice: totalAmount,
+      available: true,
+    };
+  } catch (e) {
+    return { error: e.message || 'Invalid proposal request' };
+  }
+}
+
+const EXECUTORS = {
+  search_venues: searchVenues,
+  get_venue: getVenue,
+  check_availability: checkAvailability,
+  propose_booking: proposeBooking,
+};
 
 async function executeTool(name, input) {
   const fn = EXECUTORS[name];
@@ -96,4 +170,4 @@ async function executeTool(name, input) {
   return fn(input);
 }
 
-module.exports = { TOOLS, FILTER_PROPS, filtersSchema, searchVenues, executeTool };
+module.exports = { TOOLS, FILTER_PROPS, filtersSchema, searchVenues, proposeBooking, executeTool };
