@@ -1,5 +1,6 @@
 const { generate, MODEL, toDeclarations } = require('./client');
 const { TOOLS, FILTER_PROPS, filtersSchema, searchVenues, executeTool } = require('./venueTools');
+const logger = require('../utils/logger'); // CHANGED: used to log real tool errors
 
 const MAX_STEPS = 6;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -18,6 +19,12 @@ const usageOf = (res) => ({
   input_tokens: res.usageMetadata?.promptTokenCount ?? 0,
   output_tokens: res.usageMetadata?.candidatesTokenCount ?? 0,
 });
+
+// CHANGED: only validation messages reach the model; internal errors are hidden
+const safeToolError = (e) =>
+  e && e.name === 'ZodError'
+    ? e.issues?.[0]?.message ?? 'Invalid input'
+    : 'Tool failed, please try again';
 
 // ---------- 1. Natural-language search: one forced function call -> filters -> database ----------
 async function nlSearch(query) {
@@ -96,20 +103,25 @@ async function runAgent(history) {
         parts.push({ functionResponse: { name: call.name, response: { output: out } } });
         trace.push({ tool: call.name, input: call.args, ok: true, ms: Date.now() - started });
 
-        // Collect structured data from real tool output
+        // Collect structured data from real tool output (never from model text)
         if (call.name === 'search_venues' && out && Array.isArray(out.venues)) {
           for (const v of out.venues) {
             if (v && v.id) venuesMap.set(v.id, v);
           }
-        } else if (call.name === 'get_venue' && out && out.id && !out.found === false) {
+        } else if (call.name === 'get_venue' && out && out.id) {
+          // CHANGED: the old condition (!out.found === false) was never true, so this branch never ran
           venuesMap.set(out.id, out);
-        } else if (call.name === 'propose_booking' && out && !out.error) {
-          proposal = out;
+        } else if (call.name === 'propose_booking') {
+          // CHANGED: a failed proposal clears any earlier one, so the UI never shows a stale card
+          proposal = out && !out.error ? out : null;
         }
       } catch (e) {
-        // Give the error back to the model so it can correct itself
-        parts.push({ functionResponse: { name: call.name, response: { error: e.message } } });
-        trace.push({ tool: call.name, input: call.args, ok: false, error: e.message, ms: Date.now() - started });
+        // CHANGED: log the real error, give the model only a safe message so it can self-correct
+        logger.error(e);
+        const msg = safeToolError(e);
+        parts.push({ functionResponse: { name: call.name, response: { error: msg } } });
+        trace.push({ tool: call.name, input: call.args, ok: false, error: msg, ms: Date.now() - started });
+        if (call.name === 'propose_booking') proposal = null;
       }
     }
     convo.push({ role: 'user', parts });
